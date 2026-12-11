@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VL53L7CX · 距离热力图</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101820;color:#eff5f7;font:16px system-ui,sans-serif}
+main{max-width:580px;margin:auto;padding:22px 14px}h1{font-size:clamp(23px,6vw,32px);margin:0}
+p,label{color:#b8c9d1}header,footer{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+select{background:#22313d;color:white;border:1px solid #60747e;border-radius:6px;padding:5px}
+#grid{display:grid;grid-template-columns:repeat(8,1fr);gap:3px}
+.cell{display:grid;place-items:center;aspect-ratio:1;background:#2b3741;border-radius:4px;
+font:600 clamp(11px,3vw,17px) ui-monospace,monospace;font-variant-numeric:tabular-nums;color:#c2cbd1}
+.scale{height:10px;border-radius:4px;margin-top:14px}footer{font-size:13px;margin-top:4px}
+small{color:#9caeb7}#status{min-height:1.5em}
+</style>
+<main>
+<header><h1>距离热力图</h1><label>色标上限 <select id="limit">
+<option value="500">500 mm</option><option selected value="1000">1000 mm</option>
+<option value="3500">3500 mm</option></select></label></header>
+<p id="status">正在连接 VL53L7CX…</p>
+<div id="grid" aria-label="8 行 8 列距离，单位毫米"></div>
+<div class="scale" id="scale"></div>
+<footer><span>近 · 0 mm</span><span id="far"></span></footer>
+<p><small>每格单位 mm · 灰格为无有效距离</small></p>
+</main>
+<script>
+const grid = document.querySelector('#grid');
+const statusLine = document.querySelector('#status');
+const limit = document.querySelector('#limit');
+const palette = [[255,130,112],[249,207,108],[113,219,174],[72,173,220],[96,120,210]];
+document.querySelector('#scale').style.background =
+  'linear-gradient(to right,' + palette.map(rgb => 'rgb(' + rgb + ')').join(',') + ')';
+const cells = Array.from({length:64}, (_, position) => {
+  // 适配当前安装方向：上下、左右同时翻转。
+  const zone = 63 - position;
+  const cell = document.createElement('span');
+  cell.className = 'cell';
+  cell.title = 'Zone ' + zone;
+  grid.appendChild(cell);
+  return {cell, zone};
+});
+let values = [];
+function render() {
+  const max = Number(limit.value);
+  document.querySelector('#far').textContent = '远 · ≥ ' + max + ' mm';
+  cells.forEach(({cell, zone}) => {
+    const mm = values[zone];
+    cell.textContent = mm ?? '--';
+    if (mm == null) {
+      cell.style.background = cell.style.color = '';
+      return;
+    }
+    const pos = Math.max(0, Math.min(1, mm/max)) * (palette.length-1);
+    const i = Math.min(Math.floor(pos), palette.length-2);
+    const color = palette[i].map((c,k) => Math.round(c+(palette[i+1][k]-c)*(pos-i)));
+    cell.style.background = 'rgb(' + color + ')';
+    cell.style.color = '#081320';
+  });
+}
+async function refresh() {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2500);
+  try {
+    const response = await fetch('/api/frame', {cache:'no-store', signal:controller.signal});
+    if (!response.ok) throw Error();
+    const [header,...rows] = (await response.text()).trim().split('\n');
+    const frame = /^frame (\d+) \(mm\), zone 0\.\.63$/.exec(header);
+    values = [];
+    if (frame) {
+      const tokens = rows.join(' ').trim().split(/\s+/);
+      if (tokens.length !== 64 || tokens.some(x => !/^(--|-?\d+)$/.test(x))) throw Error();
+      values = tokens.map(x => x === '--' ? null : Number(x));
+      statusLine.textContent = '帧 ' + frame[1] + ' · 有效分区 ' + values.filter(x => x !== null).length + ' / 64';
+    } else {
+      statusLine.textContent = header;
+    }
+  } catch {
+    values = [];
+    statusLine.textContent = '未收到测距数据，正在重新连接…';
+  } finally {
+    clearTimeout(timeout);
+    render();
+    setTimeout(refresh,200);
+  }
+}
+limit.addEventListener('change', render);
+render();
+refresh();
+</script>
+</html>
